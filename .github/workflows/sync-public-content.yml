@@ -1,0 +1,53 @@
+name: Sync public New Gamers content
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-public-content.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ng-public-content
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Ravideos/ng-staff-panel-content'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Validate and sync the public bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp)
+          trap 'rm -f -- "$tmp"' EXIT
+          curl --fail --silent --show-error --proto '=https' --max-time 25 --max-filesize 256000 \
+            'https://ngstaffpanel.top/public-content/ng-content.json' -o "$tmp"
+          python3 - "$tmp" <<'PY'
+          import json, re, sys
+          data = open(sys.argv[1], encoding='utf-8').read()
+          x = json.loads(data)
+          assert len(data.encode()) <= 256000
+          assert set(x) == {'businesses','design','direction','dispatch','idLookup','locale','schemaVersion','style'}
+          assert x['schemaVersion'] == 1 and x['locale'] == 'he-IL' and x['direction'] == 'rtl'
+          assert len(x['dispatch']) == 7 and len(x['businesses']) == 18
+          assert {f['id'] for f in x['dispatch']} == {'events','blocks','teleports','trust','stream','resets','auction-msg'}
+          assert x['idLookup'].get('realLookup') is False
+          assert not re.search(r'\d{16,}|(?:https?:)?//[^\s/]|discord\.(?:gg|com)/|\b[\w.+-]+@[a-z0-9.-]+\.[a-z]{2,}\b|-----BEGIN |\b(?:gh[pousr]_|github_pat_|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16})', data, re.I)
+          PY
+          if cmp -s "$tmp" ng-content.json; then
+            echo 'Approved content is already current.'
+            exit 0
+          fi
+          test ! -L ng-content.json
+          cp "$tmp" ng-content.json
+          git add -- ng-content.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Sync published panel templates' -- ng-content.json
+          git push origin HEAD:main
